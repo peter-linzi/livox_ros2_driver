@@ -21,6 +21,7 @@ cur_path = os.path.split(os.path.realpath(__file__))[0] + '/'
 cur_config_path = cur_path + '../config'
 rviz_config_path = os.path.join(cur_config_path, 'livox_lidar.rviz')
 user_config_path = os.path.join(cur_config_path, 'livox_lidar_config.json')
+extrinsics_config_path = os.path.join(cur_config_path, 'livox_lidar_imu_extrinsics.json')
 ################### user configure parameters for ros2 end #####################
 
 livox_ros2_params = [
@@ -31,6 +32,9 @@ livox_ros2_params = [
     {"output_data_type": output_type},
     {"lidar_frame_id": LaunchConfiguration('lidar_frame_id')},
     {"imu_frame_id": LaunchConfiguration('imu_frame_id')},
+    {"publish_imu_tf_static": LaunchConfiguration('publish_imu_tf_static')},
+    {"publish_imu_pose": LaunchConfiguration('publish_imu_pose')},
+    {"imu_extrinsics_config": extrinsics_config_path},
     {"lvx_file_path": lvx_file_path},
     {"user_config_path": user_config_path},
     {"cmdline_input_bd_code": cmdline_bd_code}
@@ -48,5 +52,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('lidar_frame_id', default_value=lidar_frame_id),
         DeclareLaunchArgument('imu_frame_id', default_value=imu_frame_id),
+        DeclareLaunchArgument('publish_imu_tf_static', default_value='true'),
+        DeclareLaunchArgument('publish_imu_pose', default_value='false'),
         livox_driver
     ])

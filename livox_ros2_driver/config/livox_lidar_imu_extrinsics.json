@@ -1,0 +1,14 @@
+{
+  "lidar_imu_extrinsics": {
+    // Keys are Livox SDK device_type numeric values (Avia = 7).
+    // translation_m is the IMU origin expressed in the LiDAR frame.
+    // rotation_rpy_degrees uses degrees and fixed-axis XYZ (roll, pitch, yaw),
+    // equivalent to R = Rz(yaw) * Ry(pitch) * Rx(roll).
+    // This is the child IMU frame orientation relative to parent LiDAR frame;
+    // it is not an intrinsic/body-fixed rotation sequence.
+    "7": {
+      "translation_m": [-0.04165, -0.02326, 0.02840],
+      "rotation_rpy_degrees": [0.0, 0.0, 0.0]
+    }
+  }
+}

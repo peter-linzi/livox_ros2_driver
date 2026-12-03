@@ -28,10 +28,21 @@
 #include <math.h>
 #include <stdint.h>
 
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <map>
+
+#include "rapidjson/document.h"
+#include "rapidjson/error/en.h"
+
 #include <rclcpp/rclcpp.hpp>
 #include <pcl_conversions/pcl_conversions.h>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <tf2_ros/static_transform_broadcaster.h>
 #include "livox_interfaces/msg/custom_point.hpp"
 #include "livox_interfaces/msg/custom_msg.hpp"
 
@@ -39,6 +50,140 @@
 #include "lds_lvx.h"
 
 namespace livox_ros {
+
+void Lddc::SetRosNode(rclcpp::Node *node) {
+  cur_node_ = node;
+  cur_node_->get_parameter("publish_imu_tf_static", publish_imu_tf_static_);
+  cur_node_->get_parameter("publish_imu_pose", publish_imu_pose_);
+  cur_node_->get_parameter("imu_extrinsics_config", imu_extrinsics_config_path_);
+  if (!imu_extrinsics_config_path_.empty()) {
+    LoadImuExtrinsics(imu_extrinsics_config_path_);
+  }
+  if (publish_imu_tf_static_) {
+    static_tf_broadcaster_ =
+        std::make_shared<tf2_ros::StaticTransformBroadcaster>(cur_node_);
+  }
+  if (publish_imu_pose_) {
+    imu_pose_pub_ = cur_node_->create_publisher<geometry_msgs::msg::PoseStamped>(
+        "imu_extrinsic_pose", 10);
+  }
+}
+
+bool Lddc::LoadImuExtrinsics(const std::string &config_path) {
+  std::ifstream config_file(config_path);
+  if (!config_file.is_open()) {
+    RCLCPP_ERROR(cur_node_->get_logger(), "Cannot open IMU extrinsics config: %s",
+        config_path.c_str());
+    return false;
+  }
+
+  const std::string json((std::istreambuf_iterator<char>(config_file)),
+      std::istreambuf_iterator<char>());
+  rapidjson::Document document;
+  document.Parse<rapidjson::kParseCommentsFlag>(json.c_str());
+  if (document.HasParseError() || !document.IsObject() ||
+      !document.HasMember("lidar_imu_extrinsics") ||
+      !document["lidar_imu_extrinsics"].IsObject()) {
+    RCLCPP_ERROR(cur_node_->get_logger(), "Invalid IMU extrinsics config %s: %s",
+        config_path.c_str(), rapidjson::GetParseError_En(document.GetParseError()));
+    return false;
+  }
+
+  const auto &entries = document["lidar_imu_extrinsics"];
+  for (auto it = entries.MemberBegin(); it != entries.MemberEnd(); ++it) {
+    if (!it->name.IsString() || !it->value.IsObject() ||
+        !it->value.HasMember("translation_m") ||
+        !it->value["translation_m"].IsArray() ||
+        it->value["translation_m"].Size() != 3 ||
+        !it->value.HasMember("rotation_rpy_degrees") ||
+        !it->value["rotation_rpy_degrees"].IsArray() ||
+        it->value["rotation_rpy_degrees"].Size() != 3) {
+      RCLCPP_ERROR(cur_node_->get_logger(), "Invalid extrinsic entry in %s",
+          config_path.c_str());
+      return false;
+    }
+
+    std::array<double, 6> parameters{};
+    const auto &translation = it->value["translation_m"];
+    const auto &rpy_degrees = it->value["rotation_rpy_degrees"];
+    for (rapidjson::SizeType i = 0; i < 3; ++i) {
+      if (!translation[i].IsNumber() || !rpy_degrees[i].IsNumber()) {
+        RCLCPP_ERROR(cur_node_->get_logger(), "Extrinsic values must be numeric in %s",
+            config_path.c_str());
+        return false;
+      }
+      parameters[i] = translation[i].GetDouble();
+      parameters[i + 3] = rpy_degrees[i].GetDouble() * M_PI / 180.0;
+    }
+    const std::string device_type_name = it->name.GetString();
+    size_t consumed = 0;
+    const unsigned long device_type = std::stoul(device_type_name, &consumed);
+    if (consumed != device_type_name.size() || device_type > UINT8_MAX) {
+      RCLCPP_ERROR(cur_node_->get_logger(), "Invalid device type key '%s' in %s",
+          device_type_name.c_str(), config_path.c_str());
+      return false;
+    }
+    imu_extrinsics_by_device_type_[static_cast<uint8_t>(device_type)] = parameters;
+  }
+
+  RCLCPP_INFO(cur_node_->get_logger(), "Loaded %zu LiDAR-IMU extrinsics from %s",
+      imu_extrinsics_by_device_type_.size(), config_path.c_str());
+  return true;
+}
+
+void Lddc::PublishLidarImuExtrinsics(uint8_t handle, LidarDevice *lidar) {
+  if (handle >= kMaxSourceLidar || imu_extrinsic_published_[handle] ||
+      lidar->data_src != kSourceRawLidar) {
+    return;
+  }
+
+  const auto extrinsic = imu_extrinsics_by_device_type_.find(lidar->info.type);
+  if (extrinsic == imu_extrinsics_by_device_type_.end()) {
+    return;
+  }
+
+  const double roll = extrinsic->second[3];
+  const double pitch = extrinsic->second[4];
+  const double yaw = extrinsic->second[5];
+  const double cr = std::cos(roll * 0.5);
+  const double sr = std::sin(roll * 0.5);
+  const double cp = std::cos(pitch * 0.5);
+  const double sp = std::sin(pitch * 0.5);
+  const double cy = std::cos(yaw * 0.5);
+  const double sy = std::sin(yaw * 0.5);
+
+  geometry_msgs::msg::TransformStamped transform;
+  transform.header.stamp = cur_node_->now();
+  transform.header.frame_id = lidar_frame_id_;
+  transform.child_frame_id = imu_frame_id_;
+  transform.transform.translation.x = extrinsic->second[0];
+  transform.transform.translation.y = extrinsic->second[1];
+  transform.transform.translation.z = extrinsic->second[2];
+  transform.transform.rotation.x = sr * cp * cy - cr * sp * sy;
+  transform.transform.rotation.y = cr * sp * cy + sr * cp * sy;
+  transform.transform.rotation.z = cr * cp * sy - sr * sp * cy;
+  transform.transform.rotation.w = cr * cp * cy + sr * sp * sy;
+  if (publish_imu_tf_static_) {
+    static_tf_broadcaster_->sendTransform(transform);
+  }
+
+  if (publish_imu_pose_) {
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header = transform.header;
+    pose.pose.position.x = transform.transform.translation.x;
+    pose.pose.position.y = transform.transform.translation.y;
+    pose.pose.position.z = transform.transform.translation.z;
+    pose.pose.orientation.x = transform.transform.rotation.x;
+    pose.pose.orientation.y = transform.transform.rotation.y;
+    pose.pose.orientation.z = transform.transform.rotation.z;
+    pose.pose.orientation.w = transform.transform.rotation.w;
+    imu_pose_pub_->publish(pose);
+  }
+
+  imu_extrinsic_published_[handle] = true;
+  RCLCPP_INFO(cur_node_->get_logger(), "Published LiDAR type %u IMU extrinsic TF%s",
+      static_cast<unsigned>(lidar->info.type), publish_imu_pose_ ? " and pose" : "");
+}
 
 /** Lidar Data Distribute Control--------------------------------------------*/
 Lddc::Lddc(int format, int multi_topic, int data_src, int output_type,
@@ -49,7 +194,9 @@ Lddc::Lddc(int format, int multi_topic, int data_src, int output_type,
       output_type_(output_type),
       publish_frq_(frq),
       lidar_frame_id_(lidar_frame_id),
-      imu_frame_id_(imu_frame_id) {
+      imu_frame_id_(imu_frame_id),
+      publish_imu_pose_(false),
+      publish_imu_tf_static_(true) {
   publish_period_ns_ = kNsPerSecond / publish_frq_;
   lds_ = nullptr;
 #if 0
@@ -573,6 +720,7 @@ void Lddc::DistributeLidarData(void) {
     }
     PollingLidarPointCloudData(lidar_id, lidar);
     PollingLidarImuData(lidar_id, lidar);
+    PublishLidarImuExtrinsics(lidar_id, lidar);
   }
 
   if (lds_->IsRequestExit()) {

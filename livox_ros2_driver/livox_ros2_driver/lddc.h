@@ -26,6 +26,8 @@
 
 #include <string>
 #include <memory>
+#include <map>
+#include <array>
 #include "lds.h"
 #include "livox_sdk.h"
 
@@ -33,6 +35,9 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <tf2_ros/static_transform_broadcaster.h>
 #include "livox_interfaces/msg/custom_point.hpp"
 #include "livox_interfaces/msg/custom_msg.hpp"
 
@@ -67,7 +72,7 @@ class Lddc {
 
   uint8_t GetTransferFormat(void) { return transfer_format_; }
   uint8_t IsMultiTopic(void) { return use_multi_topic_; }
-  void SetRosNode(rclcpp::Node * node) { cur_node_ = node; }
+  void SetRosNode(rclcpp::Node * node);
   void SetPublishFrq(uint32_t frq) { publish_frq_ = frq; }
 
   Lds *lds_;
@@ -91,6 +96,8 @@ class Lddc {
   std::shared_ptr<rclcpp::PublisherBase> GetCurrentImuPublisher(uint8_t handle);
   void PollingLidarPointCloudData(uint8_t handle, LidarDevice *lidar);
   void PollingLidarImuData(uint8_t handle, LidarDevice *lidar);
+  void PublishLidarImuExtrinsics(uint8_t handle, LidarDevice *lidar);
+  bool LoadImuExtrinsics(const std::string &config_path);
   void InitPointcloud2MsgHeader(sensor_msgs::msg::PointCloud2& cloud);
   void FillPointsToPclMsg(PointCloud& pcl_msg,
       LivoxPointXyzrtl* src_point, uint32_t num);
@@ -105,6 +112,13 @@ class Lddc {
   uint32_t publish_period_ns_;
   std::string lidar_frame_id_;
   std::string imu_frame_id_;
+  std::string imu_extrinsics_config_path_;
+  std::map<uint8_t, std::array<double, 6>> imu_extrinsics_by_device_type_;
+  bool publish_imu_tf_static_;
+  bool publish_imu_pose_;
+  bool imu_extrinsic_published_[kMaxSourceLidar]{};
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr imu_pose_pub_;
+  std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_tf_broadcaster_;
 
   std::shared_ptr<rclcpp::PublisherBase>private_pub_[kMaxSourceLidar];
   std::shared_ptr<rclcpp::PublisherBase>global_pub_;

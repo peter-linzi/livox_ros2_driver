@@ -93,6 +93,9 @@ LivoxDriver::LivoxDriver(const rclcpp::NodeOptions & node_options)
   this->declare_parameter("output_data_type", output_type);
   this->declare_parameter("lidar_frame_id", "livox_lidar_frame");
   this->declare_parameter("imu_frame_id", "livox_imu_frame");
+  this->declare_parameter("publish_imu_tf_static", true);
+  this->declare_parameter("publish_imu_pose", false);
+  this->declare_parameter("imu_extrinsics_config", "");
   this->declare_parameter("user_config_path", "path_default");
   this->declare_parameter("cmdline_input_bd_code", "000000000000001");
   this->declare_parameter("lvx_file_path", "/home/livox/livox_test.lvx");
